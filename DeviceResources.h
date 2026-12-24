@@ -40,6 +40,11 @@ namespace DX
 		void Trim();
         void Present();
 
+        // 运行时解锁帧率：需要在构造时传入 c_AllowTearing，并且系统/设备支持 tearing。
+        void SetFrameRateUnlocked(bool unlocked) noexcept;
+        bool IsFrameRateUnlocked() const noexcept { return m_frameRateUnlocked; }
+        bool IsTearingSupported() const noexcept { return (m_options & c_AllowTearing) != 0; }
+
         // Device Accessors.
         RECT GetOutputSize() const             { return m_outputSize; }
         DXGI_MODE_ROTATION GetRotation() const { return m_rotation; }
@@ -100,6 +105,9 @@ namespace DX
 
         // DeviceResources options (see flags above)
         unsigned int                                    m_options;
+
+        // 运行时帧率解锁状态：false 时 Present(1, 0) 垂直同步，true 时 tearing Present(0, ALLOW_TEARING)。
+        bool                                            m_frameRateUnlocked;
 
         // The IDeviceNotify can be held directly as it owns the DeviceResources.
         IDeviceNotify*                                  m_deviceNotify;

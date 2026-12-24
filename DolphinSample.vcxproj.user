@@ -18,7 +18,8 @@
     <PackageOptionalProjectsInIdeBuilds>True</PackageOptionalProjectsInIdeBuilds>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM'">
-    <DebuggerFlavor>UWPRemoteDebugger</DebuggerFlavor>
-    <DebuggerMachineName>127.0.0.1</DebuggerMachineName>
+    <DebuggerFlavor>WindowsDeviceDebugger</DebuggerFlavor>
+    <DebuggerMachineName>10.111.47.46</DebuggerMachineName>
+    <DebuggerRequireAuthentication>True</DebuggerRequireAuthentication>
   </PropertyGroup>
 </Project>

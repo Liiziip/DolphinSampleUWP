@@ -101,6 +101,7 @@ private:
                                                      
     // Transform matrices                            
     DirectX::SimpleMath::Matrix                     m_matView;
+    DirectX::SimpleMath::Matrix                     m_matViewBase;   // 未做屏幕方向补偿的视图矩阵
     DirectX::SimpleMath::Matrix                     m_matProj;
                                                      
     // array of dolphins                             
@@ -117,6 +118,11 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_causticTextureViews[32];
     unsigned int                                    m_currentCausticTextureView;
     Microsoft::WRL::ComPtr<ID3D11PixelShader>       m_pixelShader;
+
+    // 屏幕（物理）方向下的像素尺寸：90/270 度时和 back buffer 交换过的宽高相反，
+    // HUD 排版和指针命中都按这个尺寸算。
+    int                                             m_displayWidth;
+    int                                             m_displayHeight;
 
     float                                           m_waterColor[4];
     float                                           m_ambient[4];
@@ -139,7 +145,12 @@ private:
     DirectX::SimpleMath::Rectangle                  m_btnAddRect;
     DirectX::SimpleMath::Rectangle                  m_btnSubRect;
     wchar_t                                         m_dolphinText[64];
-    int                                             m_pressedButton;    // 0=无, 1=加, 2=减
+    int                                             m_pressedButton;    // 0=无, 1=加, 2=减, 3=解锁帧率复选框
+
+    // 解锁帧率复选框（位于 Number 行下方）
+    DirectX::SimpleMath::Rectangle                  m_unlockFpsRect;
+    DirectX::SimpleMath::Rectangle                  m_unlockFpsHitRect;
+    bool                                            m_unlockFpsEnabled;
 
     // CPU 信息显示
     wchar_t                                        m_cpuText[256]; 

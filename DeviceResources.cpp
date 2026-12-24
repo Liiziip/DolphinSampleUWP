@@ -104,6 +104,7 @@ DeviceResources::DeviceResources(
         m_orientationTransform3D(ScreenRotation::Rotation0),
         m_colorSpace(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709),
         m_options(flags),
+        m_frameRateUnlocked(false),
         m_deviceNotify(nullptr)
 {
 }
@@ -164,6 +165,7 @@ void DeviceResources::CreateDeviceResources()
         if (FAILED(hr) || !allowTearing)
         {
             m_options &= ~c_AllowTearing;
+            m_frameRateUnlocked = false;
 #ifdef _DEBUG
             OutputDebugStringA("WARNING: Variable refresh rate displays not supported");
 #endif
@@ -359,11 +361,10 @@ void DeviceResources::CreateWindowSizeDependentResources()
 
         ThrowIfFailed(swapChain.As(&m_swapChain));
 
-        // Ensure that DXGI does not queue more than one frame at a time. This both reduces latency and
-        // ensures that the application will only render after each VSync, minimizing power consumption.
+        // VSync 时最多排队一帧；解锁帧率时允许两帧，避免 tearing 呈现被额外节流。
         ComPtr<IDXGIDevice3> dxgiDevice;
         ThrowIfFailed(m_d3dDevice.As(&dxgiDevice));
-        ThrowIfFailed(dxgiDevice->SetMaximumFrameLatency(1));
+        ThrowIfFailed(dxgiDevice->SetMaximumFrameLatency(m_frameRateUnlocked ? 2 : 1));
     }
 
     // Handle color space settings for HDR
@@ -564,13 +565,30 @@ void DeviceResources::Trim()
     }
 }
 
+// 在 VSync 锁帧与 tearing 解锁之间切换。
+// 需要构造时传入 c_AllowTearing；系统/设备不支持 tearing 时设置会被忽略。
+void DeviceResources::SetFrameRateUnlocked(bool unlocked) noexcept
+{
+    const bool newState = unlocked && ((m_options & c_AllowTearing) != 0);
+    if (m_frameRateUnlocked == newState)
+        return;
+
+    m_frameRateUnlocked = newState;
+
+    ComPtr<IDXGIDevice1> dxgiDevice;
+    if (SUCCEEDED(m_d3dDevice.As(&dxgiDevice)))
+    {
+        dxgiDevice->SetMaximumFrameLatency(m_frameRateUnlocked ? 2 : 1);
+    }
+}
+
 // Present the contents of the swap chain to the screen.
 void DeviceResources::Present()
 {
     HRESULT hr;
-    if (m_options & c_AllowTearing)
+    if (m_frameRateUnlocked && (m_options & c_AllowTearing))
     {
-        // Recommended to always use tearing if supported when using a sync interval of 0.
+        // 解锁帧率：不等待 VSync，用 tearing 立即呈现。
         hr = m_swapChain->Present(0, DXGI_PRESENT_ALLOW_TEARING);
     }
     else

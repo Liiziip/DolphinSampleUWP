@@ -175,12 +175,22 @@ namespace
 
 Sample::Sample() noexcept(false)
     : m_frame(0),
-    m_currentCausticTextureView(0)
+    m_currentCausticTextureView(0),
+    m_displayWidth(1280),
+    m_displayHeight(720)
 {
-    m_deviceResources = std::make_unique<DX::DeviceResources>();
+    // 传入 c_AllowTearing：交换链创建/Resize 时带上 ALLOW_TEARING 标志；
+    // 是否真正按 tearing 方式呈现，由复选框在运行时通过 SetFrameRateUnlocked 决定。
+    m_deviceResources = std::make_unique<DX::DeviceResources>(
+        DXGI_FORMAT_B8G8R8A8_UNORM,
+        DXGI_FORMAT_D24_UNORM_S8_UINT,
+        2,
+        D3D_FEATURE_LEVEL_9_3,
+        DX::DeviceResources::c_AllowTearing);
 
     m_dolphinCount = 1;
     m_pressedButton = 0;
+    m_unlockFpsEnabled = false;
 
     // Create the dolphins
     for (unsigned int i = 0; i < m_dolphins.size(); i++)
@@ -364,14 +374,11 @@ void Sample::Update(DX::StepTimer const& timer)
         m_fpsUpdateTimer = 0.0f;
     }
 
-    // 更新窗口分辨率（像素）
-    auto outputSize = m_deviceResources->GetOutputSize();
-    swprintf_s(m_resText, L"Resolution: %ld x %ld",
-        outputSize.right - outputSize.left,
-        outputSize.bottom - outputSize.top);
+    // 更新窗口分辨率（像素，按屏幕方向；不是旋转补偿后的 back buffer 尺寸）
+    swprintf_s(m_resText, L"Resolution: %d x %d", m_displayWidth, m_displayHeight);
 
     // 更新海豚数量文本
-    swprintf_s(m_dolphinText, L"Dolphins: %u", m_dolphinCount);
+    swprintf_s(m_dolphinText, L"Number: %u", m_dolphinCount);
 }
 #pragma endregion
 
@@ -610,7 +617,8 @@ void Sample::CreateDeviceDependentResources()
 	//auto size = m_deviceResources->GetOutputSize();
 
 	// Set up transforms
-    m_matView = XMMatrixLookAtLH(c_vEyePt, c_vLookatPt, c_vUpVec);
+    m_matViewBase = XMMatrixLookAtLH(c_vEyePt, c_vLookatPt, c_vUpVec);
+    m_matView = m_matViewBase;
     //m_matProj = XMMatrixPerspectiveFovLH(XM_PI / 3, (float(size.right) / float(size.bottom)), 1.0f, 10000.0f);
 	//m_matProj = XMMatrixPerspectiveFovLH(XM_PI / 3, fAspectRatio, 1.0f, 10000.0f);
 
@@ -656,13 +664,19 @@ void Sample::CreateDeviceDependentResources()
     }
 
     // 按钮布局：左上角、分辨率文字下面（- 在左，+ 在右）
-    {
-        const long buttonTop = static_cast<long>(20.0f + 2.0f * m_spriteFont->GetLineSpacing() + 10.0f);
-        const long buttonSize = 40;
+    const long buttonTop = static_cast<long>(20.0f + 2.0f * m_spriteFont->GetLineSpacing() + 10.0f);
+    const long buttonSize = 40;
 
-        m_btnSubRect = DirectX::SimpleMath::Rectangle(20, buttonTop, buttonSize, buttonSize);
-        m_btnAddRect = DirectX::SimpleMath::Rectangle(20 + buttonSize + 8, buttonTop, buttonSize, buttonSize);
-    }
+    m_btnSubRect = DirectX::SimpleMath::Rectangle(20, buttonTop, buttonSize, buttonSize);
+    m_btnAddRect = DirectX::SimpleMath::Rectangle(20 + buttonSize + 8, buttonTop, buttonSize, buttonSize);
+
+    // 解锁帧率复选框：放在 Number 行下方，方框和文字都用与 HUD 相同的字号。
+    const long unlockTop = buttonTop + buttonSize + 12;
+    const long checkSize = 28;
+    m_unlockFpsRect = DirectX::SimpleMath::Rectangle(20, unlockTop, checkSize, checkSize);
+    const float unlockLabelWidth = XMVectorGetX(m_spriteFont->MeasureString(L"Unlock FPS"));
+    m_unlockFpsHitRect = DirectX::SimpleMath::Rectangle(20, unlockTop,
+        static_cast<long>(checkSize + 10.0f + unlockLabelWidth + 4.0f), checkSize);
 
     swprintf_s(m_dolphinText, L"Dolphins: %u", m_dolphinCount);
 
@@ -674,14 +688,37 @@ void Sample::CreateDeviceDependentResources()
 void Sample::CreateWindowSizeDependentResources()
 {
 	auto size = m_deviceResources->GetOutputSize();
-	//This is actually where we generate the aspect ratio.
-	m_matProj = XMMatrixPerspectiveFovLH(XM_PI / 3, (float(size.right) / float(size.bottom)), 1.0f, 10000.0f);
+	const DXGI_MODE_ROTATION rotation = m_deviceResources->GetRotation();
+
+	// back buffer 在 90/270 度时宽高是交换过的，这里还原成屏幕（物理）方向的像素尺寸。
+	int bufferWidth = static_cast<int>(size.right - size.left);
+	int bufferHeight = static_cast<int>(size.bottom - size.top);
+	if (bufferWidth < 1) bufferWidth = 1;
+	if (bufferHeight < 1) bufferHeight = 1;
+
+	m_displayWidth = bufferWidth;
+	m_displayHeight = bufferHeight;
+	if (rotation == DXGI_MODE_ROTATION_ROTATE90 || rotation == DXGI_MODE_ROTATION_ROTATE270)
+	{
+		std::swap(m_displayWidth, m_displayHeight);
+	}
+
+	// 3D：把屏幕方向补偿进视图矩阵（相当于相机绕视线轴滚转）。
+	// 投影仍按 back buffer 的宽高比生成，所以画面不会被拉伸，也不会有黑边。
 	XMFLOAT4X4 orient = m_deviceResources->GetOrientationTransform3D();
+	XMMATRIX orientation = XMLoadFloat4x4(&orient);
+	m_matView = XMMatrixMultiply(m_matViewBase, orientation);
+
+	//This is actually where we generate the aspect ratio.
+	m_matProj = XMMatrixPerspectiveFovLH(XM_PI / 3, (float(bufferWidth) / float(bufferHeight)), 1.0f, 10000.0f);
 
     // 更新SpriteBatch的视口
     if (m_spriteBatch)
     {
         m_spriteBatch->SetViewport(m_deviceResources->GetScreenViewport());
+
+        // HUD 统一按屏幕（物理）方向排版，由 SpriteBatch 换算到旋转后的 back buffer。
+        m_spriteBatch->SetRotation(rotation);
     }
 
     // 重新计算 CPU 文本尺寸（因为视口可能改变）
@@ -839,6 +876,61 @@ void Sample::RenderFPS()
             0.0f, 0.0f);
         m_spriteFont->DrawString(m_spriteBatch.get(), m_dolphinText, countPos + shadowOffset, DirectX::Colors::Black);
         m_spriteFont->DrawString(m_spriteBatch.get(), m_dolphinText, countPos, DirectX::Colors::White);
+
+        // Number 行下方：解锁帧率复选框（仅 tearing 可用时显示）
+        if (m_deviceResources->IsTearingSupported())
+        {
+            RECT boxFill = { m_unlockFpsRect.x, m_unlockFpsRect.y,
+                             m_unlockFpsRect.x + m_unlockFpsRect.width,
+                             m_unlockFpsRect.y + m_unlockFpsRect.height };
+            RECT boxBorder = { boxFill.left - 1, boxFill.top - 1, boxFill.right + 1, boxFill.bottom + 1 };
+            const bool pressed = (m_pressedButton == 3);
+            XMVECTOR borderColor = pressed
+                ? XMVectorSet(0.90f, 0.90f, 0.90f, 0.90f)
+                : XMVectorSet(0.45f, 0.45f, 0.45f, 0.45f);
+            XMVECTOR fillColor = pressed
+                ? XMVectorSet(0.0f, 0.0f, 0.0f, 0.60f)
+                : XMVectorSet(0.0f, 0.0f, 0.0f, 0.30f);
+            m_spriteBatch->Draw(m_whiteTextureSRV.Get(), boxBorder, borderColor);
+            m_spriteBatch->Draw(m_whiteTextureSRV.Get(), boxFill, fillColor);
+
+            if (m_unlockFpsEnabled)
+            {
+                // 用两条绕自身中心旋转的白色细矩形画对勾。
+                auto drawTickStroke = [&](float x0, float y0, float x1, float y1, float thickness)
+                {
+                    const float dx = x1 - x0;
+                    const float dy = y1 - y0;
+                    const float length = sqrtf(dx * dx + dy * dy);
+                    const float angle = atan2f(dy, dx);
+                    const float cx = (x0 + x1) * 0.5f;
+                    const float cy = (y0 + y1) * 0.5f;
+                    // The RECT overload anchors rotation at destination.left/top when
+                    // origin is (0.5, 0.5), so put the anchor at the segment centre.
+                    const LONG anchorX = static_cast<LONG>(cx + 0.5f);
+                    const LONG anchorY = static_cast<LONG>(cy + 0.5f);
+                    RECT stroke = { anchorX, anchorY,
+                        anchorX + static_cast<LONG>(length + 0.5f),
+                        anchorY + static_cast<LONG>(thickness + 0.5f) };
+                    m_spriteBatch->Draw(m_whiteTextureSRV.Get(), stroke, nullptr,
+                        DirectX::Colors::White, angle, XMFLOAT2(0.5f, 0.5f));
+                };
+                const float bx = static_cast<float>(m_unlockFpsRect.x);
+                const float by = static_cast<float>(m_unlockFpsRect.y);
+                drawTickStroke(bx + 6.0f, by + 14.5f, bx + 12.0f, by + 20.5f, 3.0f);
+                drawTickStroke(bx + 12.0f, by + 20.5f, bx + 22.5f, by + 9.0f, 3.0f);
+            }
+
+            const wchar_t* unlockLabel = L"Unlock FPS";
+            RECT ink = m_spriteFont->MeasureDrawBounds(unlockLabel, XMFLOAT2(0.0f, 0.0f));
+            const float inkH = static_cast<float>(ink.bottom - ink.top);
+            XMVECTOR labelPos = XMVectorSet(
+                static_cast<float>(m_unlockFpsRect.x + m_unlockFpsRect.width + 10),
+                static_cast<float>(m_unlockFpsRect.y) + (static_cast<float>(m_unlockFpsRect.height) - inkH) * 0.5f - static_cast<float>(ink.top),
+                0.0f, 0.0f);
+            m_spriteFont->DrawString(m_spriteBatch.get(), unlockLabel, labelPos + shadowOffset, DirectX::Colors::Black);
+            m_spriteFont->DrawString(m_spriteBatch.get(), unlockLabel, labelPos, DirectX::Colors::White);
+        }
     }
 
     m_spriteBatch->End();
@@ -865,7 +957,9 @@ void Sample::RemoveDolphin()
 
 void Sample::OnPointerPressed(int x, int y)
 {
-    if (m_btnAddRect.Contains(x, y))
+    if (m_deviceResources->IsTearingSupported() && m_unlockFpsHitRect.Contains(x, y))
+        m_pressedButton = 3;
+    else if (m_btnAddRect.Contains(x, y))
         m_pressedButton = 1;
     else if (m_btnSubRect.Contains(x, y))
         m_pressedButton = 2;
@@ -875,7 +969,15 @@ void Sample::OnPointerPressed(int x, int y)
 
 void Sample::OnPointerReleased(int x, int y)
 {
-    if (m_pressedButton == 1 && m_btnAddRect.Contains(x, y))
+    if (m_pressedButton == 3)
+    {
+        if (m_deviceResources->IsTearingSupported() && m_unlockFpsHitRect.Contains(x, y))
+        {
+            m_unlockFpsEnabled = !m_unlockFpsEnabled;
+            m_deviceResources->SetFrameRateUnlocked(m_unlockFpsEnabled);
+        }
+    }
+    else if (m_pressedButton == 1 && m_btnAddRect.Contains(x, y))
         AddDolphin();
     else if (m_pressedButton == 2 && m_btnSubRect.Contains(x, y))
         RemoveDolphin();
@@ -1093,8 +1195,8 @@ void Sample::RenderCPUInfo()
         auto depthStencil = m_deviceResources->GetDepthStencilView();
         context->OMSetRenderTargets(1, &renderTarget, depthStencil);
 
-        auto viewport = m_deviceResources->GetScreenViewport();
-        float screenWidth = viewport.Width;
+        // 右上角对齐用屏幕（物理）宽度；SpriteBatch 会换算到旋转后的 back buffer。
+        float screenWidth = static_cast<float>(m_displayWidth);
 
         // 实时测量
         XMFLOAT2 nameSize, gpuSize, archSize;
